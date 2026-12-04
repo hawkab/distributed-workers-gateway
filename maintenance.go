@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"log/slog"
 	"time"
 )
 
@@ -47,6 +48,7 @@ func (s *Store) ReconcileCancelled(ctx context.Context) error {
 	return tx.Commit(ctx)
 }
 func (s *Store) RunMaintenance(ctx context.Context) {
+	go s.runConsumedCleanup(ctx)
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -56,6 +58,23 @@ func (s *Store) RunMaintenance(ctx context.Context) {
 		case <-ticker.C:
 			s.ReconcileCancelled(ctx)
 			s.ReconcileArtifacts(ctx)
+		}
+	}
+}
+
+func (s *Store) runConsumedCleanup(ctx context.Context) {
+	for ctx.Err() == nil {
+		n, err := s.collectConsumed(ctx)
+		if err == nil && n > 0 {
+			continue
+		}
+		if err != nil && ctx.Err() == nil {
+			slog.Error("collect consumed artifacts", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
 		}
 	}
 }

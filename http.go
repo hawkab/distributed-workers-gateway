@@ -59,6 +59,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/admin/workers/{id}/policy", a.workerPolicy)
 	mux.HandleFunc("GET /v1/admin/jobs", a.adminJobs)
 	mux.HandleFunc("POST /v1/admin/jobs", a.enqueue)
+	mux.HandleFunc("POST /v1/admin/results/consumed", a.consumeResults)
 	mux.HandleFunc("GET /v1/admin/jobs/{id}", a.adminJob)
 	mux.HandleFunc("GET /v1/admin/jobs/{id}/result", a.jobResult)
 	mux.HandleFunc("POST /v1/admin/jobs/{id}/cancel", a.cancel)

@@ -41,41 +41,44 @@ func (s *Store) attemptState(ctx context.Context, tx pgx.Tx, job string, i Attem
 	}
 	return !cancelled && active != nil && *active == i.AttemptID && fence == i.FencingToken && status == "running" && live, nil
 }
-func (s *Store) assembleArtifact(ctx context.Context, u artifactUpload) (string, error) {
+func (s *Store) assembleArtifact(ctx context.Context, u artifactUpload) (stagedArtifact, error) {
 	var count int64
 	e := s.Pool.QueryRow(ctx, `SELECT count(*) FROM `+s.table("artifact_chunks")+` WHERE upload_id=$1`, u.id).Scan(&count)
 	if e != nil {
-		return "", e
+		return stagedArtifact{}, e
 	}
 	if count == 1 {
 		chunk, e := s.chunk(ctx, s.Pool, u.id, 0)
 		if e != nil {
-			return "", e
+			return stagedArtifact{}, e
 		}
 		if chunk.Length != u.offset {
-			return "", ErrConflict
+			return stagedArtifact{}, ErrConflict
 		}
 		source := s.Artifacts.chunkPath(u.id, 0, chunk.SHA256)
 		if e = verifyArtifactFile(ctx, source, chunk.SHA256, chunk.Length); e != nil {
-			return "", e
+			return stagedArtifact{}, e
 		}
-		if e = linkArtifactFile(ctx, source, s.Artifacts.objectPath(chunk.SHA256), chunk.SHA256, chunk.Length); e != nil {
-			return "", e
-		}
-		return chunk.SHA256, nil
+		return stagedArtifact{path: source, sha: chunk.SHA256, length: chunk.Length}, nil
 	}
 	// Query results are consumed one row at a time; neither bytes nor the whole
 	// chunk manifest are accumulated in memory.
 	rows, e := s.Pool.Query(ctx, `SELECT byte_offset,length,sha256 FROM `+s.table("artifact_chunks")+` WHERE upload_id=$1 ORDER BY byte_offset`, u.id)
 	if e != nil {
-		return "", e
+		return stagedArtifact{}, e
 	}
 	defer rows.Close()
 	file, e := s.Artifacts.temporary(ctx, u.id, "merge-")
 	if e != nil {
-		return "", e
+		return stagedArtifact{}, e
 	}
-	defer func() { file.Close(); removeArtifactStage(file.Name()) }()
+	retain := false
+	defer func() {
+		file.Close()
+		if !retain {
+			removeArtifactStage(file.Name())
+		}
+	}()
 	whole := sha256.New()
 	writer := io.MultiWriter(file, whole)
 	offset := int64(0)
@@ -83,43 +86,43 @@ func (s *Store) assembleArtifact(ctx context.Context, u artifactUpload) (string,
 		var start, length int64
 		var sha string
 		if e = rows.Scan(&start, &length, &sha); e != nil {
-			return "", e
+			return stagedArtifact{}, e
 		}
 		if start != offset {
-			return "", ErrConflict
+			return stagedArtifact{}, ErrConflict
 		}
 		chunk, e := os.Open(s.Artifacts.chunkPath(u.id, start, sha))
 		if e != nil {
-			return "", e
+			return stagedArtifact{}, e
 		}
 		actual, n, e := copyArtifact(ctx, writer, chunk)
 		chunk.Close()
 		if e != nil {
-			return "", e
+			return stagedArtifact{}, e
 		}
 		if actual != sha || n != length {
-			return "", ErrConflict
+			return stagedArtifact{}, ErrConflict
 		}
 		offset += n
 	}
 	if e = rows.Err(); e != nil {
-		return "", e
+		return stagedArtifact{}, e
 	}
 	if offset != u.offset {
-		return "", ErrConflict
+		return stagedArtifact{}, ErrConflict
 	}
 	if e = ctx.Err(); e != nil {
-		return "", e
+		return stagedArtifact{}, e
 	}
 	if e = file.Sync(); e != nil {
-		return "", e
+		return stagedArtifact{}, e
 	}
 	if e = file.Close(); e != nil {
-		return "", e
+		return stagedArtifact{}, e
 	}
 	sha := hex.EncodeToString(whole.Sum(nil))
-	e = s.Artifacts.promoteObject(ctx, stagedArtifact{path: file.Name(), sha: sha, length: offset})
-	return sha, e
+	retain = true
+	return stagedArtifact{path: file.Name(), sha: sha, length: offset}, nil
 }
 func (s *Store) FinishArtifact(ctx context.Context, id string, c FinishArtifact) (ArtifactReceipt, error) {
 	var out ArtifactReceipt
@@ -145,7 +148,7 @@ func (s *Store) FinishArtifact(ctx context.Context, id string, c FinishArtifact)
 	if u.status != "open" || u.offset != c.Length {
 		return out, ErrConflict
 	}
-	sha, e := s.assembleArtifact(ctx, u)
+	stage, e := s.assembleArtifact(ctx, u)
 	if e != nil {
 		// Another finish may have sealed and reclaimed segments after this
 		// caller observed "open". Recover its durable ACK instead of failing
@@ -162,6 +165,10 @@ func (s *Store) FinishArtifact(ctx context.Context, id string, c FinishArtifact)
 		}
 		return out, e
 	}
+	if strings.HasPrefix(filepath.Base(stage.path), "merge-") {
+		defer removeArtifactStage(stage.path)
+	}
+	sha := stage.sha
 	if c.SHA256 != "" && c.SHA256 != sha {
 		return out, ErrConflict
 	}
@@ -189,6 +196,9 @@ func (s *Store) FinishArtifact(ctx context.Context, id string, c FinishArtifact)
 	}
 	if u.status != "open" || u.offset != c.Length {
 		return out, ErrConflict
+	}
+	if e = s.publishArtifact(ctx, tx, stage); e != nil {
+		return out, e
 	}
 	out, e = s.sealArtifact(ctx, tx, u, sha, c.Length, live)
 	if e != nil {
@@ -261,7 +271,7 @@ func (s *Store) PutSealedArtifact(ctx context.Context, job string, c CreateArtif
 	if u.status != "open" || u.offset != 0 {
 		return out, ErrConflict
 	}
-	if err = s.Artifacts.promoteObject(ctx, staged); err != nil {
+	if err = s.publishArtifact(ctx, tx, staged); err != nil {
 		return out, err
 	}
 	out, err = s.sealArtifact(ctx, tx, u, sha, length, live)
@@ -383,7 +393,7 @@ func (s *Store) validateArtifacts(ctx context.Context, tx pgx.Tx, job string, id
                 WHEN a.job_id <> $1::uuid THEN 'foreign' ELSE 'unfinished' END
             FROM unnest($2::uuid[]) WITH ORDINALITY ref(id, ord)
             LEFT JOIN `+s.table("artifact_uploads")+` a USING(id)
-            WHERE a.id IS NULL OR a.job_id <> $1::uuid OR a.status <> 'sealed'
+            WHERE a.id IS NULL OR a.job_id <> $1::uuid OR a.status <> 'sealed' OR a.consumed
             ORDER BY ref.ord LIMIT 1`, job, ids).Scan(&violation)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -402,7 +412,7 @@ func (s *Store) validateArtifacts(ctx context.Context, tx pgx.Tx, job string, id
 	}
 	for _, id := range ids {
 		var storedJob, status string
-		e := tx.QueryRow(ctx, `SELECT job_id::text,status FROM `+s.table("artifact_uploads")+` WHERE id=$1`, id).Scan(&storedJob, &status)
+		e := tx.QueryRow(ctx, `SELECT job_id::text,CASE WHEN consumed THEN 'consumed' ELSE status END FROM `+s.table("artifact_uploads")+` WHERE id=$1`, id).Scan(&storedJob, &status)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -429,7 +439,7 @@ func (s *Store) openArtifact(ctx context.Context, q interface {
 	if s.Artifacts == nil {
 		return nil, ref, ErrUnavailable
 	}
-	e := q.QueryRow(ctx, `SELECT coalesce(nullif(artifact_name,''),artifact_key),media_type,blob_sha256,byte_offset FROM `+s.table("artifact_uploads")+` WHERE id=$1 AND status='sealed'`, id).Scan(&ref.Name, &ref.MediaType, &ref.SHA256, &ref.Length)
+	e := q.QueryRow(ctx, `SELECT coalesce(nullif(artifact_name,''),artifact_key),media_type,blob_sha256,byte_offset FROM `+s.table("artifact_uploads")+` WHERE id=$1 AND status='sealed' AND NOT consumed`, id).Scan(&ref.Name, &ref.MediaType, &ref.SHA256, &ref.Length)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return nil, ref, ErrNotFound
 	}

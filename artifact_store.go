@@ -22,6 +22,9 @@ CREATE TABLE IF NOT EXISTS %[1]s(
  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),UNIQUE(attempt_id,artifact_key));
 ALTER TABLE %[1]s ADD COLUMN IF NOT EXISTS artifact_name text NOT NULL DEFAULT '';
 ALTER TABLE %[1]s ADD COLUMN IF NOT EXISTS scoped_tmp boolean NOT NULL DEFAULT false;
+ALTER TABLE %[1]s ADD COLUMN IF NOT EXISTS consumed boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS collected boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS artifact_live_blob ON %[1]s(blob_sha256) WHERE status='sealed' AND (NOT consumed OR NOT chunks_cleaned);
+CREATE INDEX IF NOT EXISTS artifact_consumed_by_blob ON %[1]s(blob_sha256,id) WHERE consumed AND chunks_cleaned AND NOT collected;
 CREATE TABLE IF NOT EXISTS %[5]s(
  upload_id uuid NOT NULL REFERENCES %[1]s(id),byte_offset bigint NOT NULL,length bigint NOT NULL CHECK(length>0),sha256 text NOT NULL,
  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),PRIMARY KEY(upload_id,byte_offset));

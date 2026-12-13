@@ -54,6 +54,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/jobs/{id}/effects/{effect}/finish", a.finishEffect)
 	mux.HandleFunc("GET /v1/jobs/{id}/effects/{effect}/status", a.effectStatus)
 	mux.HandleFunc("GET /v1/admin/workers", a.adminWorkers)
+	mux.HandleFunc("GET /v1/admin/workers/{id}/route-policy", a.routePolicy)
+	mux.HandleFunc("PUT /v1/admin/workers/{id}/route-policy", a.routePolicy)
 	mux.HandleFunc("POST /v1/admin/workers", a.registerWorker)
 	mux.HandleFunc("PATCH /v1/admin/workers/{id}", a.workerPolicy)
 	mux.HandleFunc("POST /v1/admin/workers/{id}/policy", a.workerPolicy)
@@ -216,7 +218,9 @@ func (a *API) workerHeartbeat(w http.ResponseWriter, r *http.Request) {
 		fail(w, e)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "update_poll_seconds": policy})
+	response := map[string]any{"ok": true, "update_poll_seconds": policy}
+	a.Store.syncRoutes(r.Context(), h.WorkerID, fields["route_sync"], response)
+	writeJSON(w, 200, response)
 }
 func (a *API) claim(w http.ResponseWriter, r *http.Request) {
 	var req struct {

@@ -108,6 +108,9 @@ CREATE TABLE IF NOT EXISTS %[9]s (
 	if e = s.initResourceGate(ctx); e != nil {
 		return e
 	}
+	if e = s.initRoutePolicies(ctx); e != nil {
+		return e
+	}
 	return s.initArtifacts(ctx)
 }
 func (s *Store) WorkerByToken(ctx context.Context, token string) (string, error) {

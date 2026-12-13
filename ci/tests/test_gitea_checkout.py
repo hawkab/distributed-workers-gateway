@@ -32,6 +32,7 @@ class GiteaCheckoutTests(unittest.TestCase):
         fetch = next(command for command in commands if "fetch" in command)
         self.assertEqual(fetch[-1],"refs/tags/v0.2.1:refs/tags/v0.2.1")
         self.assertIn("credential.helper=",fetch)
+        self.assertIn("--depth=1",fetch)
 
     def test_malformed_tag_is_rejected_before_any_git_command(self):
         with patch.dict(os.environ,self.environment(FLEET_RELEASE_TAG="v0.2.1; touch unexpected")), patch.object(subprocess,"run") as run:

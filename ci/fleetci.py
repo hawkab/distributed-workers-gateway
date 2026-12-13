@@ -676,10 +676,14 @@ def publish(remote, out, record):
         names = [x["name"] for x in record["files"] if not x["name"].endswith(".json")] + [METADATA_ZIP]
     else:
         names = [x["name"] for x in record["files"]] + ["SHA256SUMS", "release-record.json"]
+    # Scope the Gitea listing to this release and this attempt. Each upload
+    # or uncertain response invalidates it. A retry reconciles from scratch.
+    listing = remote.assets(release) if remote.provider == "gitea" else None
     for name in names:
         local = out / name
         expected = sha(local.read_bytes())
-        existing = [a for a in remote.assets(release) if a["name"] == name]
+        assets = listing if listing is not None else remote.assets(release)
+        existing = [a for a in assets if a["name"] == name]
         if len(existing) > 1:
             raise Failure("duplicate_release_asset")
         if existing:
@@ -689,7 +693,10 @@ def publish(remote, out, record):
         remote.upload(release, local)
         # Re-fetch to reconcile even APIs whose upload response is only an ACK.
         release = remote.release(record["tag"])
-        existing = [a for a in remote.assets(release) if a["name"] == name]
+        assets = remote.assets(release)
+        if remote.provider == "gitea":
+            listing = assets
+        existing = [a for a in assets if a["name"] == name]
         if not existing:
             raise Temporary("asset_not_indexed_yet")
         if len(existing) != 1 or sha(remote.download(release, existing[0])) != expected:

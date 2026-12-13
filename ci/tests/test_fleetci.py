@@ -54,6 +54,30 @@ class PublisherTests(unittest.TestCase):
         (self.root / "gateway-v1.0.0.tar.gz").write_bytes(b"real artifact bytes")
         self.record = ci.finish_record(self.root, "gateway", "v1.0.0", "a" * 40)
 
+    def test_gitea_listing_is_refreshed_per_write_and_per_attempt(self):
+        remote = MemoryForge()
+        remote.provider = "gitea"
+        with patch.object(remote, "assets", wraps=remote.assets) as lists:
+            ci.publish(remote, self.root, self.record)
+            self.assertEqual(lists.call_count, 1 + remote.uploads)
+            lists.reset_mock()
+            with patch.object(remote, "download", wraps=remote.download) as reads:
+                ci.publish(remote, self.root, self.record)
+                self.assertEqual(lists.call_count, 1)
+                self.assertEqual(reads.call_count, len(remote.data))
+            remote.data["SHA256SUMS"] = b"changed"
+            with self.assertRaisesRegex(ci.Failure, "checksum_conflict"):
+                ci.publish(remote, self.root, self.record)
+
+    def test_uncertain_gitea_write_reloads_inventory(self):
+        remote = MemoryForge()
+        remote.provider = "gitea"
+        remote.uncertain_once = True
+        with self.assertRaises(ci.Temporary):
+            ci.publish(remote, self.root, self.record)
+        ci.publish(remote, self.root, self.record)
+        self.assertEqual(remote.uploads, len(remote.data))
+
     def test_publish_retry_is_idempotent_and_record_last(self):
         remote = MemoryForge()
         first = ci.publish(remote, self.root, self.record)

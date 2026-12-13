@@ -45,7 +45,7 @@ jobs:
           git("init", "-q")
           present = subprocess.run(["git", "remote", "get-url", "origin"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
           git("remote", "set-url" if present else "add", "origin", remote)
-          git("-c", "credential.helper=", "fetch", "--quiet", "--no-recurse-submodules", "--no-tags", "origin", "refs/tags/" + tag + ":refs/tags/" + tag)
+          git("-c", "credential.helper=", "fetch", "--quiet", "--depth=1", "--no-recurse-submodules", "--no-tags", "origin", "refs/tags/" + tag + ":refs/tags/" + tag)
           git("checkout", "--quiet", "--detach", tag)
           PY_CHECKOUT
 
